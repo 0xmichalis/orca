@@ -303,6 +303,11 @@ it('brings its automations with their history, its threads, and whom its chats a
   const runs = old.stores.store.parts.automations
   const mine = automation('scout')
   const other = automation('robin')
+  const before = runs.createAutomationRun({ ...mine, bot: other.bot }, 3)
+  const skipped = runs.createAutomationRun(mine, 4)
+  for (const { id } of [before, skipped]) {
+    runs.updateAutomationRun({ runId: id, status: 'skipped_precheck' })
+  }
   const made = runs.createAutomationRun(mine, 5)
   runs.createAutomationRun(other, 5)
   runs.updateAutomationRun({
@@ -329,6 +334,12 @@ it('brings its automations with their history, its threads, and whom its chats a
 
   const file = join(root, 'records.json')
   const sent = await readMovingRecords(old.stores, bot, root, ['cleared'], old.uploads)
+  // A reconfigured automation can have attempts made by another owner's bot.
+  expect(JSON.stringify(sent.work)).not.toContain('robin')
+  expect(new Set(sent.work.admittedRunIds)).toEqual(new Set([made.id, skipped.id]))
+  for (const run of sent.work.runs) {
+    expect(run).not.toHaveProperty('botIdAtAdmission')
+  }
   writeFileSync(file, JSON.stringify(sent))
   await checkMovedRecords(here.stores, 'scout', file)
   const ids = { cleared: 'new-chat' }
@@ -358,14 +369,23 @@ it('brings its automations with their history, its threads, and whom its chats a
     { id: mine.id, bot: { botId: 'scout', chat: { sessionId: 'new-chat' } } }
   ])
   expect(again.listAutomations()[0]!.nextRunAt).toBe(mine.nextRunAt)
-  expect(again.listAutomationRuns()).toMatchObject([
-    {
-      id: made.id,
-      status: 'completed',
-      chatSessionId: 'new-chat',
-      workspaceId: folderWorkspaceKey(here.home.id)
-    }
-  ])
+  const restored = again.getAutomationRunsSnapshot()
+  expect(restored).toHaveLength(3)
+  expect(restored.find(({ id }) => id === skipped.id)).toMatchObject({
+    botIdAtAdmission: 'scout',
+    chatSessionId: null,
+    status: 'skipped_precheck'
+  })
+  expect(restored.find(({ id }) => id === before.id)).not.toHaveProperty('botIdAtAdmission')
+  expect(again.listAutomationRuns().find(({ id }) => id === made.id)).toMatchObject({
+    id: made.id,
+    status: 'completed',
+    chatSessionId: 'new-chat',
+    workspaceId: folderWorkspaceKey(here.home.id)
+  })
+  for (const run of again.listAutomationRuns()) {
+    expect(run).not.toHaveProperty('botIdAtAdmission')
+  }
   const [home] = again.getFolderWorkspaces()
   expect(home!.externalConversations).toEqual([
     {
@@ -382,6 +402,8 @@ it('brings its automations with their history, its threads, and whom its chats a
   const { work } = sent
   for (const foreign of [
     { automations: [...work.automations, theirs] },
+    { admittedRunIds: ['not-in-this-move'] },
+    { runs: [...work.runs, work.runs[0]] },
     { runs: [{ ...work.runs[0], automationId: 'of-robin' }] },
     { links: [{ ...link('cleared'), bot: { kind: 'bot', botId: 'robin' } }] },
     { links: [link('left-behind')] },
